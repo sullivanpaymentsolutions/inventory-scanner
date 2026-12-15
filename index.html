@@ -44,18 +44,25 @@
   #empty { color:var(--muted); font-size:15px; padding:8px 0; }
   #bar { position:fixed; left:0; right:0; bottom:0; background:rgba(255,255,255,.97); border-top:1px solid var(--line); padding:10px 14px calc(10px + env(safe-area-inset-bottom)); }
   #bar .inner { max-width:720px; margin:0 auto; display:flex; gap:8px; align-items:center; }
-  #bar .stats { font-size:13px; color:var(--muted); white-space:nowrap; }
+  #bar .stats { font-size:13px; color:var(--muted); min-width:0; }
   #exportBtn { flex:1; }
   .hint { font-size:13px; color:var(--muted); margin:8px 0 0; }
   #manualGrid { display:grid; grid-template-columns:1fr; gap:8px; }
   #manualGrid input { font:inherit; padding:10px; border:1px solid var(--line); border-radius:8px; }
+  @media (max-width:480px){
+    #tbl thead { display:none; }
+    #tbody tr { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; border-bottom:1px solid var(--line); padding:8px 0; }
+    #tbody td { border:0; padding:4px; min-width:0; }
+    #tbody td:first-child { grid-column:1 / -1; }
+    #tbody td input[type=number] { width:48px; }
+  }
   @media (min-width:560px){ #manualGrid { grid-template-columns:2fr 1.4fr .7fr auto; } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Inventory Scanner</h1>
-  <p class="sub">Scan barcodes with your phone camera. Your count saves on this phone and is still here when you come back; download it as Excel or CSV anytime.</p>
+  <p class="sub">Scan barcodes with your phone camera. Your count saves in this browser. Come back the same way to keep counting, or download a copy anytime.</p>
 
   <div class="card">
     <h2>1. Scan</h2>
@@ -92,18 +99,18 @@
   </div>
 
   <div class="card">
-    <h2>Finish</h2>
+    <h2>Download a copy</h2>
     <div class="row">
       <button id="csvBtn" type="button">Download CSV of every scan</button>
       <button id="clearBtn" type="button" class="danger">Clear all</button>
     </div>
-    <p class="hint">The CSV lists every scan in order, one row per scan, including repeats of the same barcode. The Excel file has that same scan log plus a totals sheet. Your count saves automatically on this phone as you go. You can close this page and come back later, even another day, and the same count with its names will still be here. Downloading never erases anything; each download is a snapshot of that moment. Nothing is removed until you tap Clear all.</p>
+    <p class="hint">The CSV lists every scan in order, one row per scan, including repeats of the same barcode. The Excel file has that same scan log plus a totals sheet. Your count saves in this browser as you go. To resume, open the scanner the same way you did before. A different browser or a Home Screen shortcut may have a separate count. Clearing browser data removes the saved count. Downloads are copies and do not end the count.</p>
   </div>
 </div>
 
 <div id="bar">
   <div class="inner">
-    <span class="stats"><span id="stats">0 items, 0 units</span><br><span id="saved"></span></span>
+    <span class="stats"><span id="stats">0 items, 0 units</span><br><span id="saved" role="status"></span></span>
     <button id="exportBtn" class="primary" type="button">Download Excel</button>
   </div>
 </div>
@@ -139,16 +146,20 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   "use strict";
   var LS_KEY = "invscanner.v1";
   var state = { rows: [], log: [] };
+  var restored = false, storageReadFailed = false;
   try {
     var saved = localStorage.getItem(LS_KEY);
-    if (saved) { var p = JSON.parse(saved); if (p && p.rows) state = p; }
-  } catch (e) {}
+    if (saved) { var p = JSON.parse(saved); if (p && Array.isArray(p.rows) && Array.isArray(p.log)) { state = p; restored = true; } }
+  } catch (e) { storageReadFailed = true; }
 
   var $ = function(id){ return document.getElementById(id); };
   var scanner = null, scanning = false, lastCode = "", lastTime = 0;
   var RENDER_CAP = 200, showAll = false;
 
-  function save(){ try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}  if (typeof showSaved === "function") showSaved(); }
+  function save(){
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); showSaved("Saved on this device"); }
+    catch (e) { showSaved("Not saved. Download a copy.", true); }
+  }
   function esc(s){ return String(s == null ? "" : s); }
   function nowIso(){ return new Date().toISOString(); }
   function beep(){
@@ -178,7 +189,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
   function fetchJson(url){
     return Promise.race([
-      fetch(url).then(function(resp){ if (!resp.ok) throw new Error("http"); return resp.json(); }),
+      fetch(url).then(function(resp){
+        if (!resp.ok && resp.status !== 404) throw new Error("http");
+        return resp.json().then(function(json){
+          if (!json || (json.status !== 0 && json.status !== 1)) throw new Error("response");
+          return json;
+        });
+      }),
       new Promise(function(_, rej){ setTimeout(function(){ rej(new Error("timeout")); }, 7000); })
     ]);
   }
@@ -204,16 +221,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (/^\d{12}$/.test(code)) variants.push("0" + code); // UPC-A is stored as EAN-13 with a leading zero
     variants.push(code);
     var fields = "?fields=product_name,brands,quantity";
-    var chain = Promise.resolve("");
+    var hadError = false, chain = Promise.resolve("");
     OFF_BASES.forEach(function(base){
       variants.forEach(function(v){
         chain = chain.then(function(found){
           if (found) return found;
-          return fetchJson(base + encodeURIComponent(v) + fields).then(offName).catch(function(){ return ""; });
+          return fetchJson(base + encodeURIComponent(v) + fields).then(offName).catch(function(){ hadError = true; return ""; });
         });
       });
     });
-    return chain;
+    return chain.then(function(name){ return { name: name, complete: !hadError }; });
   }
   function applyName(code, name){
     var row = null;
@@ -233,11 +250,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var cached = nameCache[code];
     if (cached) {
       if (cached.n) applyName(code, cached.n);
-      else if (cached.t && Date.now() - cached.t > 30 * 86400000) delete nameCache[code];
+      else if (!cached.confirmedMiss || !cached.t || Date.now() - cached.t > 86400000) delete nameCache[code];
       else return;
     }
     if (!/^\d{8,14}$/.test(code)) return; // only GTIN/UPC/EAN codes exist in product databases
-    if (!nameCache[code]) {
+    if (navigator.onLine !== false && !nameCache[code]) {
       pendingCodes[code] = true;
       lookupQueue.push(code);
       runQueue();
@@ -248,10 +265,14 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var code = lookupQueue.shift();
     if (!code) return;
     lookupBusy = true;
-    lookupOnline(code).then(function(name){
+    lookupOnline(code).then(function(result){
+      var name = result.name;
       delete pendingCodes[code];
-      if (name) { nameCache[code] = { n: name }; saveNameCache(); applyName(code, name); }
-      else { nameCache[code] = { n: null, t: Date.now() }; saveNameCache(); }
+      if (name && !(nameCache[code] && nameCache[code].typed)) {
+        nameCache[code] = { n: name }; saveNameCache(); applyName(code, name);
+      } else if (!name && result.complete && !nameCache[code]) {
+        nameCache[code] = { confirmedMiss: true, t: Date.now() }; saveNameCache();
+      }
     }).catch(function(){
       delete pendingCodes[code]; // offline or server error: do not cache, retry on the next scan
     }).then(function(){
@@ -261,7 +282,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
   function rememberTypedName(code, name){
     code = String(code || "").trim(); name = String(name || "").trim();
-    if (code && name) { nameCache[code] = { n: name }; saveNameCache(); }
+    if (code && name) { nameCache[code] = { n: name, typed: true }; saveNameCache(); }
   }
 
   function addScan(code, format){
@@ -304,9 +325,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var tdName = document.createElement("td");
       var nm = document.createElement("input"); nm.type = "text"; nm.placeholder = "Name this item"; nm.value = r.name;
       nm.setAttribute("data-code", r.code);
-      nm.onchange = function(){ r.name = nm.value; save(); rememberTypedName(r.code, nm.value); };
+      nm.oninput = function(){ r.name = nm.value; save(); rememberTypedName(r.code, nm.value); };
       var notes = document.createElement("input"); notes.type = "text"; notes.placeholder = "Notes"; notes.value = r.notes; notes.style.marginTop = "4px";
-      notes.onchange = function(){ r.notes = notes.value; save(); };
+      notes.oninput = function(){ r.notes = notes.value; save(); };
       tdName.appendChild(nm); tdName.appendChild(notes);
       var tdCode = document.createElement("td");
       tdCode.innerHTML = '<div class="code"></div><div class="fmt"></div>';
@@ -458,15 +479,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   };
 
   render();
-  // Names for items saved before lookups existed (or scanned while offline) are retried on every open.
-  state.rows.forEach(function(r){ if (!r.name) maybeLookup(r.code); });
-  // The saved-on-this-phone note in the bar.
-  function showSaved(){
-    var el = $("saved"); if (!el) return;
-    var d = new Date(); var h = d.getHours() % 12 || 12; var m = d.getMinutes();
-    el.textContent = "Saved " + h + ":" + (m < 10 ? "0" : "") + m + (d.getHours() < 12 ? " AM" : " PM");
+  function retryUnnamed(){ state.rows.forEach(function(r){ if (!r.name) maybeLookup(r.code); }); }
+  function showSaved(text, warning){
+    var el = $("saved");
+    el.textContent = text;
+    el.style.color = warning ? "var(--warn)" : "";
   }
-  showSaved();
+  if (storageReadFailed) showSaved("Could not load saved count", true);
+  else if (restored && (state.rows.length || state.log.length)) showSaved("Saved count restored");
+  retryUnnamed();
+  window.addEventListener("online", retryUnnamed);
 })();
 </script>
 </body>
