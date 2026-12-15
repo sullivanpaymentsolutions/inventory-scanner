@@ -55,7 +55,7 @@
 <body>
 <div class="wrap">
   <h1>Inventory Scanner</h1>
-  <p class="sub">Scan barcodes with your phone camera, then download everything as an Excel spreadsheet.</p>
+  <p class="sub">Scan barcodes with your phone camera. Your count saves on this phone and is still here when you come back; download it as Excel or CSV anytime.</p>
 
   <div class="card">
     <h2>1. Scan</h2>
@@ -97,13 +97,13 @@
       <button id="csvBtn" type="button">Download CSV of every scan</button>
       <button id="clearBtn" type="button" class="danger">Clear all</button>
     </div>
-    <p class="hint">The CSV lists every scan in order, one row per scan, including repeats of the same barcode. The Excel file has that same scan log plus a totals sheet. Everything stays on this phone until you download or clear it. Each download is a snapshot; it does not update a file you already downloaded.</p>
+    <p class="hint">The CSV lists every scan in order, one row per scan, including repeats of the same barcode. The Excel file has that same scan log plus a totals sheet. Your count saves automatically on this phone as you go. You can close this page and come back later, even another day, and the same count with its names will still be here. Downloading never erases anything; each download is a snapshot of that moment. Nothing is removed until you tap Clear all.</p>
   </div>
 </div>
 
 <div id="bar">
   <div class="inner">
-    <span class="stats" id="stats">0 items, 0 units</span>
+    <span class="stats"><span id="stats">0 items, 0 units</span><br><span id="saved"></span></span>
     <button id="exportBtn" class="primary" type="button">Download Excel</button>
   </div>
 </div>
@@ -148,7 +148,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   var scanner = null, scanning = false, lastCode = "", lastTime = 0;
   var RENDER_CAP = 200, showAll = false;
 
-  function save(){ try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {} }
+  function save(){ try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}  if (typeof showSaved === "function") showSaved(); }
   function esc(s){ return String(s == null ? "" : s); }
   function nowIso(){ return new Date().toISOString(); }
   function beep(){
@@ -458,6 +458,15 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   };
 
   render();
+  // Names for items saved before lookups existed (or scanned while offline) are retried on every open.
+  state.rows.forEach(function(r){ if (!r.name) maybeLookup(r.code); });
+  // The saved-on-this-phone note in the bar.
+  function showSaved(){
+    var el = $("saved"); if (!el) return;
+    var d = new Date(); var h = d.getHours() % 12 || 12; var m = d.getMinutes();
+    el.textContent = "Saved " + h + ":" + (m < 10 ? "0" : "") + m + (d.getHours() < 12 ? " AM" : " PM");
+  }
+  showSaved();
 })();
 </script>
 </body>
