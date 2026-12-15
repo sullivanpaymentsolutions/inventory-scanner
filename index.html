@@ -216,25 +216,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     "https://world.openbeautyfacts.org/api/v2/product/",
     "https://world.openproductsfacts.org/api/v2/product/"
   ];
-  // Fallback catalog: UPCitemdb trial API (keyless, CORS-enabled, ~100 lookups/day).
-  // Rate-limited or down: treat as incomplete so the miss is not cached and a retry happens later.
-  var upcdbBlockedUntil = 0;
-  function upcdbLookup(code){
-    if (Date.now() < upcdbBlockedUntil) return Promise.resolve({ name: "", incomplete: true });
-    return fetch("https://api.upcitemdb.com/prod/trial/lookup?upc=" + encodeURIComponent(code)).then(function(resp){
-      if (resp.status === 429) { upcdbBlockedUntil = Date.now() + 86400000; return { name: "", incomplete: true }; }
-      if (!resp.ok) throw new Error("http");
-      return resp.json().then(function(json){
-        if (!json || !json.items || !json.items.length) return { name: "" };
-        var it = json.items[0];
-        var name = String(it.title || "").trim();
-        if (!name) return { name: "" };
-        var brand = String(it.brand || "").trim();
-        if (brand && normTxt(name).indexOf(normTxt(brand)) === -1) name = brand + " " + name;
-        return { name: name.length > 90 ? name.slice(0, 90) : name };
-      });
-    }).catch(function(){ return { name: "", incomplete: true }; });
-  }
   function lookupOnline(code){
     var variants = [];
     if (/^\d{12}$/.test(code)) variants.push("0" + code); // UPC-A is stored as EAN-13 with a leading zero
@@ -249,13 +230,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         });
       });
     });
-    return chain.then(function(name){
-      if (name) return { name: name, complete: !hadError };
-      return upcdbLookup(code).then(function(r){
-        if (r.name) return { name: r.name, complete: !hadError };
-        return { name: "", complete: !hadError && !r.incomplete };
-      });
-    });
+    return chain.then(function(name){ return { name: name, complete: !hadError }; });
   }
   function applyName(code, name){
     var row = null;
