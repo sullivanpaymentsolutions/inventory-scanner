@@ -112,7 +112,7 @@
     <div class="row" style="margin-top:8px">
       <button id="clearBtn" type="button" class="danger">Clear all</button>
     </div>
-    <p class="hint">"CSV of every scan" lists each scan in order, one row per scan, including repeats. "Inventory CSV" and the Excel file list one row per item with its name and total quantity; Excel also includes the scan log. To hand the count to the owner: tap "Share with the owner" and send her the file. She opens this same link, taps "Open a shared count", and picks that file. The count loads on her device so she can keep scanning and download her own copy. Opening a file replaces the count on that device, with a second tap to confirm first. Your count saves in this browser as you go. To resume, open the scanner the same way you did before. A different browser or a Home Screen shortcut may have a separate count. Clearing browser data removes the saved count. Downloads and shares are copies and do not end the count.</p>
+    <p class="hint">"CSV of every scan" lists each scan in order, one row per scan, including repeats. "Inventory CSV" and the Excel file list one row per item with its name and total quantity; Excel also includes the scan log. To hand the count to the owner: tap "Share with the owner" and send her the file. She opens this same link, taps "Open a shared count", and picks that file. The count loads on her device so she can keep scanning and download her own copy. Open files in an empty scanner to avoid overwriting a count. Use the Excel file if you want to keep the full scan log. Your count saves in this browser as you go. To resume, open the scanner the same way you did before. A different browser or a Home Screen shortcut may have a separate count. Clearing browser data removes the saved count. Downloads and shares are copies and do not end the count.</p>
   </div>
 </div>
 
@@ -523,7 +523,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     return out;
   }
   function headerIndexes(header){
-    var idx = {};
+    var idx = Object.create(null);
     for (var i = 0; i < header.length; i++) {
       var h = String(header[i] == null ? "" : header[i]).trim().toLowerCase();
       if (!(h in idx)) idx[h] = i;
@@ -543,7 +543,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (cand["barcode"] != null && cand["timestamp"] != null) { hi = r; idx = cand; isLog = true; break; }
     }
     if (hi < 0) return null;
-    var rows = [], log = [], byCode = {};
+    var rows = [], log = [], byCode = Object.create(null);
     function rowFor(code, format, ts){
       var row = byCode[code];
       if (!row) {
@@ -559,11 +559,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (isInv) {
         var row = rowFor(code, cellText(cells[idx["format"]]), idx["first scanned"] != null ? cellText(cells[idx["first scanned"]]) : "");
         row.name = idx["item name"] != null ? cellText(cells[idx["item name"]]) : "";
-        row.qty = Math.max(0, parseInt(cellText(cells[idx["quantity"]]) || "0", 10) || 0);
+        var qty = cellText(cells[idx["quantity"]]);
+        if (!/^\d+$/.test(qty) || !Number.isSafeInteger(Number(qty))) throw new Error("quantity");
+        row.qty = Number(qty);
         row.notes = idx["notes"] != null ? cellText(cells[idx["notes"]]) : "";
         var last = idx["last scanned"] != null ? cellText(cells[idx["last scanned"]]) : "";
         if (last) row.last = last;
-        if (row.qty === 0) { rows.splice(rows.indexOf(row), 1); delete byCode[code]; }
       } else {
         var ts = cellText(cells[idx["timestamp"]]) || nowIso();
         var fmt = cellText(cells[idx["format"]]);
@@ -574,35 +575,35 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     }
     return { rows: rows, log: log };
   }
-  var pendingImport = null;
   function applyImport(next, sourceName){
-    pendingImport = null;
-    $("importBtn").textContent = "Open a shared count";
+    try { localStorage.setItem(LS_KEY, JSON.stringify(next)); }
+    catch (e) { msg("Could not save this file in the scanner. Your current count is unchanged."); return; }
     state = next;
     state.rows.forEach(function(r){ if (r.name) rememberTypedName(r.code, r.name); });
-    save(); render();
-    var units = 0; state.rows.forEach(function(r){ units += r.qty; });
-    flash("Loaded " + state.rows.length + " items (" + units + " units) from " + sourceName + ".");
+    showSaved("Saved on this device"); render();
+    msg("Opened " + sourceName + ". You can keep counting.");
     retryUnnamed();
   }
+  function canOpenCount(){
+    if (state.rows.length || state.log.length) {
+      msg("Your current count is unchanged. To open a shared file without replacing this count, use an empty scanner in another browser or on another device.");
+      return false;
+    }
+    return true;
+  }
   $("importBtn").onclick = function(){
-    if (pendingImport) { var p = pendingImport; applyImport(p.data, p.name); return; }
-    $("importInput").click();
+    msg("");
+    if (canOpenCount()) $("importInput").click();
   };
   $("importInput").onchange = function(ev){
     var f = ev.target.files && ev.target.files[0];
     ev.target.value = "";
-    if (!f) return;
+    if (!f || !canOpenCount()) return;
     msg("");
+    if (f.size > 10 * 1024 * 1024) { msg("This file is over 10 MB. Your count is unchanged."); return; }
     function finish(data){
       if (!data || !data.rows.length) { flash("No scans found in " + f.name + ". Use a CSV or Excel file saved by this scanner."); return; }
-      if (state.rows.length) {
-        pendingImport = { data: data, name: f.name };
-        $("importBtn").textContent = "Tap again to replace the current count";
-        flash("Opening " + f.name + " replaces the count on this device. Tap the button again to confirm.");
-      } else {
-        applyImport(data, f.name);
-      }
+      if (canOpenCount()) applyImport(data, f.name);
     }
     if (/\.(xlsx|xls)$/i.test(f.name)) {
       var rd = new FileReader();
