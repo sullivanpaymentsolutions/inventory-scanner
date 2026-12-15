@@ -68,7 +68,7 @@
     <div id="reader"></div>
     <div id="lastscan"></div>
     <div id="scanmsg"></div>
-    <p class="hint">Point the camera at a barcode. Scanning the same item again adds 1 to its count.</p>
+    <p class="hint">Point the camera at a barcode. Scanning the same item again adds 1 to its count. When the barcode is in a public product database, the item name fills in on its own; otherwise you can type it once and it is remembered.</p>
   </div>
 
   <div class="card">
@@ -169,6 +169,101 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     el.textContent = text; el.style.display = "block";
   }
 
+  // --- Online product-name lookup (Open Food Facts / Open Beauty Facts / Open Products Facts) ---
+  var NAME_CACHE_KEY = "invscanner.names.v1";
+  var nameCache = {};
+  try { var ncs = localStorage.getItem(NAME_CACHE_KEY); if (ncs) nameCache = JSON.parse(ncs) || {}; } catch (e) {}
+  function saveNameCache(){ try { localStorage.setItem(NAME_CACHE_KEY, JSON.stringify(nameCache)); } catch (e) {} }
+  var lookupQueue = [], lookupBusy = false, pendingCodes = {};
+
+  function fetchJson(url){
+    return Promise.race([
+      fetch(url).then(function(resp){ if (!resp.ok) throw new Error("http"); return resp.json(); }),
+      new Promise(function(_, rej){ setTimeout(function(){ rej(new Error("timeout")); }, 7000); })
+    ]);
+  }
+  function normTxt(s){ return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, ""); }
+  function offName(json){
+    if (!json || json.status !== 1 || !json.product) return "";
+    var p = json.product;
+    var name = String(p.product_name || "").trim();
+    if (!name) return "";
+    var brand = String(p.brands || "").split(",")[0].trim();
+    if (brand && normTxt(name).indexOf(normTxt(brand)) === -1) name = brand + " " + name;
+    var qty = String(p.quantity || "").trim().replace(/\s+e$/i, "");
+    if (qty && qty.length < 30 && normTxt(name).indexOf(normTxt(qty)) === -1) name += " (" + qty + ")";
+    return name.length > 90 ? name.slice(0, 90) : name;
+  }
+  var OFF_BASES = [
+    "https://world.openfoodfacts.org/api/v2/product/",
+    "https://world.openbeautyfacts.org/api/v2/product/",
+    "https://world.openproductsfacts.org/api/v2/product/"
+  ];
+  function lookupOnline(code){
+    var variants = [];
+    if (/^\d{12}$/.test(code)) variants.push("0" + code); // UPC-A is stored as EAN-13 with a leading zero
+    variants.push(code);
+    var fields = "?fields=product_name,brands,quantity";
+    var chain = Promise.resolve("");
+    OFF_BASES.forEach(function(base){
+      variants.forEach(function(v){
+        chain = chain.then(function(found){
+          if (found) return found;
+          return fetchJson(base + encodeURIComponent(v) + fields).then(offName).catch(function(){ return ""; });
+        });
+      });
+    });
+    return chain;
+  }
+  function applyName(code, name){
+    var row = null;
+    for (var i = 0; i < state.rows.length; i++) if (state.rows[i].code === code) { row = state.rows[i]; break; }
+    if (!row || row.name) return; // never overwrite a name the user typed
+    row.name = name; save();
+    var inputs = document.querySelectorAll("#tbody input[data-code]");
+    for (var j = 0; j < inputs.length; j++) if (inputs[j].getAttribute("data-code") === code) inputs[j].value = name;
+    flash("Found: " + name);
+  }
+  function maybeLookup(code){
+    code = String(code || "").trim();
+    if (!code || pendingCodes[code]) return;
+    var row = null;
+    for (var i = 0; i < state.rows.length; i++) if (state.rows[i].code === code) { row = state.rows[i]; break; }
+    if (!row || row.name) return;
+    var cached = nameCache[code];
+    if (cached) {
+      if (cached.n) applyName(code, cached.n);
+      else if (cached.t && Date.now() - cached.t > 30 * 86400000) delete nameCache[code];
+      else return;
+    }
+    if (!/^\d{8,14}$/.test(code)) return; // only GTIN/UPC/EAN codes exist in product databases
+    if (!nameCache[code]) {
+      pendingCodes[code] = true;
+      lookupQueue.push(code);
+      runQueue();
+    }
+  }
+  function runQueue(){
+    if (lookupBusy) return;
+    var code = lookupQueue.shift();
+    if (!code) return;
+    lookupBusy = true;
+    lookupOnline(code).then(function(name){
+      delete pendingCodes[code];
+      if (name) { nameCache[code] = { n: name }; saveNameCache(); applyName(code, name); }
+      else { nameCache[code] = { n: null, t: Date.now() }; saveNameCache(); }
+    }).catch(function(){
+      delete pendingCodes[code]; // offline or server error: do not cache, retry on the next scan
+    }).then(function(){
+      lookupBusy = false;
+      setTimeout(runQueue, 300);
+    });
+  }
+  function rememberTypedName(code, name){
+    code = String(code || "").trim(); name = String(name || "").trim();
+    if (code && name) { nameCache[code] = { n: name }; saveNameCache(); }
+  }
+
   function addScan(code, format){
     code = String(code || "").trim();
     if (!code) return;
@@ -181,6 +276,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     save(); render();
     beep();
     flash("Scanned: " + code + (row ? " (now " + row.qty + ")" : ""));
+    maybeLookup(code);
   }
 
   function render(){
@@ -207,7 +303,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var tr = document.createElement("tr");
       var tdName = document.createElement("td");
       var nm = document.createElement("input"); nm.type = "text"; nm.placeholder = "Name this item"; nm.value = r.name;
-      nm.onchange = function(){ r.name = nm.value; save(); };
+      nm.setAttribute("data-code", r.code);
+      nm.onchange = function(){ r.name = nm.value; save(); rememberTypedName(r.code, nm.value); };
       var notes = document.createElement("input"); notes.type = "text"; notes.placeholder = "Notes"; notes.value = r.notes; notes.style.marginTop = "4px";
       notes.onchange = function(){ r.notes = notes.value; save(); };
       tdName.appendChild(nm); tdName.appendChild(notes);
@@ -301,6 +398,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     else state.rows.push({ code: code, format: "MANUAL", name: name, qty: qty, notes: "", first: t, last: t });
     $("mCode").value = ""; $("mName").value = ""; $("mQty").value = "1";
     save(); render(); flash("Added: " + code);
+    if (name) rememberTypedName(code, name); else maybeLookup(code);
   };
 
   function stamp(){
