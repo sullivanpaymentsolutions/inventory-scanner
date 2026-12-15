@@ -99,12 +99,20 @@
   </div>
 
   <div class="card">
-    <h2>Download a copy</h2>
+    <h2>Download or share the count</h2>
     <div class="row">
       <button id="csvBtn" type="button">Download CSV of every scan</button>
+      <button id="invCsvBtn" type="button">Download inventory CSV</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="shareBtn" type="button" class="primary">Share with the owner</button>
+      <button id="importBtn" type="button">Open a shared count</button>
+      <input type="file" id="importInput" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" style="display:none">
+    </div>
+    <div class="row" style="margin-top:8px">
       <button id="clearBtn" type="button" class="danger">Clear all</button>
     </div>
-    <p class="hint">The CSV lists every scan in order, one row per scan, including repeats of the same barcode. The Excel file has that same scan log plus a totals sheet. Your count saves in this browser as you go. To resume, open the scanner the same way you did before. A different browser or a Home Screen shortcut may have a separate count. Clearing browser data removes the saved count. Downloads are copies and do not end the count.</p>
+    <p class="hint">"CSV of every scan" lists each scan in order, one row per scan, including repeats. "Inventory CSV" and the Excel file list one row per item with its name and total quantity; Excel also includes the scan log. To hand the count to the owner: tap "Share with the owner" and send her the file. She opens this same link, taps "Open a shared count", and picks that file. The count loads on her device so she can keep scanning and download her own copy. Opening a file replaces the count on that device, with a second tap to confirm first. Your count saves in this browser as you go. To resume, open the scanner the same way you did before. A different browser or a Home Screen shortcut may have a separate count. Clearing browser data removes the saved count. Downloads and shares are copies and do not end the count.</p>
   </div>
 </div>
 
@@ -444,8 +452,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     document.body.appendChild(a); a.click();
     setTimeout(function(){ document.body.removeChild(a); URL.revokeObjectURL(url); }, 4000);
   }
-  $("exportBtn").onclick = function(){
-    if (!state.rows.length) { flash("Nothing to export yet."); return; }
+  function xlsxBlob(){
     var wb = XLSX.utils.book_new();
     var ws1 = XLSX.utils.aoa_to_sheet(invRows());
     ws1["!cols"] = [{wch:24},{wch:20},{wch:12},{wch:9},{wch:24},{wch:22},{wch:22}];
@@ -454,7 +461,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     ws2["!cols"] = [{wch:6},{wch:26},{wch:20},{wch:12}];
     XLSX.utils.book_append_sheet(wb, ws2, "Scan Log");
     var out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-    downloadBlob(new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "Inventory-" + stamp() + ".xlsx");
+    return new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  }
+  $("exportBtn").onclick = function(){
+    if (!state.rows.length) { flash("Nothing to export yet."); return; }
+    downloadBlob(xlsxBlob(), "Inventory-" + stamp() + ".xlsx");
   };
   // A cell is data, never a formula: neutralize spreadsheet formula triggers.
   function csvCell(v){
@@ -467,6 +478,159 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (!state.log.length) { flash("Nothing to export yet."); return; }
     var lines = logRows().map(function(cols){ return cols.map(csvCell).join(","); }).join("\n");
     downloadBlob(new Blob(["﻿" + lines], { type: "text/csv;charset=utf-8" }), "Inventory-" + stamp() + ".csv");
+  };
+
+  $("invCsvBtn").onclick = function(){
+    if (!state.rows.length) { flash("Nothing to export yet."); return; }
+    var lines = invRows().map(function(cols){ return cols.map(csvCell).join(","); }).join("\n");
+    downloadBlob(new Blob(["\ufeff" + lines], { type: "text/csv;charset=utf-8" }), "Inventory-items-" + stamp() + ".csv");
+  };
+
+  $("shareBtn").onclick = function(){
+    if (!state.rows.length) { flash("Nothing to share yet."); return; }
+    var name = "Inventory-" + stamp() + ".xlsx";
+    var blob = xlsxBlob();
+    var file = null;
+    try { file = new File([blob], name, { type: blob.type }); } catch (e) {}
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: "Inventory count" }).catch(function(){});
+    } else {
+      downloadBlob(blob, name);
+      flash("Direct sharing is not available in this browser, so the Excel file was downloaded. Send it from the Files app.");
+    }
+  };
+
+  // --- Open a count shared from another device (a CSV or Excel file saved by this scanner) ---
+  function parseCsvText(text){
+    var out = [], row = [], field = "", inQ = false, i, c;
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    for (i = 0; i < text.length; i++) {
+      c = text[i];
+      if (inQ) {
+        if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else inQ = false; }
+        else field += c;
+      } else if (c === '"') { inQ = true; }
+      else if (c === ",") { row.push(field); field = ""; }
+      else if (c === "\n" || c === "\r") {
+        if (c === "\r" && text[i + 1] === "\n") i++;
+        row.push(field); field = "";
+        if (row.length > 1 || row[0] !== "") out.push(row);
+        row = [];
+      } else { field += c; }
+    }
+    row.push(field);
+    if (row.length > 1 || row[0] !== "") out.push(row);
+    return out;
+  }
+  function headerIndexes(header){
+    var idx = {};
+    for (var i = 0; i < header.length; i++) {
+      var h = String(header[i] == null ? "" : header[i]).trim().toLowerCase();
+      if (!(h in idx)) idx[h] = i;
+    }
+    return idx;
+  }
+  function cellText(v){
+    var s = String(v == null ? "" : v).trim();
+    if (s.length > 1 && s.charAt(0) === "'" && /^[=+\-@\t\r]/.test(s.charAt(1))) s = s.slice(1); // undo the export guard
+    return s;
+  }
+  function stateFromAoa(aoa){
+    var hi = -1, idx = null, isInv = false, isLog = false;
+    for (var r = 0; r < Math.min(aoa.length, 10); r++) {
+      var cand = headerIndexes(aoa[r] || []);
+      if (cand["barcode"] != null && cand["quantity"] != null) { hi = r; idx = cand; isInv = true; break; }
+      if (cand["barcode"] != null && cand["timestamp"] != null) { hi = r; idx = cand; isLog = true; break; }
+    }
+    if (hi < 0) return null;
+    var rows = [], log = [], byCode = {};
+    function rowFor(code, format, ts){
+      var row = byCode[code];
+      if (!row) {
+        row = { code: code, format: format || "", name: "", qty: 0, notes: "", first: ts || nowIso(), last: ts || nowIso() };
+        byCode[code] = row; rows.push(row);
+      }
+      return row;
+    }
+    for (var j = hi + 1; j < aoa.length; j++) {
+      var cells = aoa[j] || [];
+      var code = cellText(cells[idx["barcode"]]);
+      if (!code) continue;
+      if (isInv) {
+        var row = rowFor(code, cellText(cells[idx["format"]]), idx["first scanned"] != null ? cellText(cells[idx["first scanned"]]) : "");
+        row.name = idx["item name"] != null ? cellText(cells[idx["item name"]]) : "";
+        row.qty = Math.max(0, parseInt(cellText(cells[idx["quantity"]]) || "0", 10) || 0);
+        row.notes = idx["notes"] != null ? cellText(cells[idx["notes"]]) : "";
+        var last = idx["last scanned"] != null ? cellText(cells[idx["last scanned"]]) : "";
+        if (last) row.last = last;
+        if (row.qty === 0) { rows.splice(rows.indexOf(row), 1); delete byCode[code]; }
+      } else {
+        var ts = cellText(cells[idx["timestamp"]]) || nowIso();
+        var fmt = cellText(cells[idx["format"]]);
+        log.push({ ts: ts, code: code, format: fmt });
+        var lr = rowFor(code, fmt, ts);
+        lr.qty += 1; lr.last = ts;
+      }
+    }
+    return { rows: rows, log: log };
+  }
+  var pendingImport = null;
+  function applyImport(next, sourceName){
+    pendingImport = null;
+    $("importBtn").textContent = "Open a shared count";
+    state = next;
+    state.rows.forEach(function(r){ if (r.name) rememberTypedName(r.code, r.name); });
+    save(); render();
+    var units = 0; state.rows.forEach(function(r){ units += r.qty; });
+    flash("Loaded " + state.rows.length + " items (" + units + " units) from " + sourceName + ".");
+    retryUnnamed();
+  }
+  $("importBtn").onclick = function(){
+    if (pendingImport) { var p = pendingImport; applyImport(p.data, p.name); return; }
+    $("importInput").click();
+  };
+  $("importInput").onchange = function(ev){
+    var f = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!f) return;
+    msg("");
+    function finish(data){
+      if (!data || !data.rows.length) { flash("No scans found in " + f.name + ". Use a CSV or Excel file saved by this scanner."); return; }
+      if (state.rows.length) {
+        pendingImport = { data: data, name: f.name };
+        $("importBtn").textContent = "Tap again to replace the current count";
+        flash("Opening " + f.name + " replaces the count on this device. Tap the button again to confirm.");
+      } else {
+        applyImport(data, f.name);
+      }
+    }
+    if (/\.(xlsx|xls)$/i.test(f.name)) {
+      var rd = new FileReader();
+      rd.onload = function(){
+        try {
+          var wb = XLSX.read(new Uint8Array(rd.result), { type: "array" });
+          var invSheet = wb.SheetNames.indexOf("Inventory") >= 0 ? "Inventory" : wb.SheetNames[0];
+          var aoa = XLSX.utils.sheet_to_json(wb.Sheets[invSheet], { header: 1, raw: true, defval: "" });
+          var data = stateFromAoa(aoa);
+          if (data && wb.SheetNames.indexOf("Scan Log") >= 0) {
+            var laoa = XLSX.utils.sheet_to_json(wb.Sheets["Scan Log"], { header: 1, raw: true, defval: "" });
+            var ldata = stateFromAoa(laoa);
+            if (ldata && ldata.log.length) data.log = ldata.log;
+          }
+          finish(data);
+        } catch (e) { flash("Could not read " + f.name + "."); }
+      };
+      rd.onerror = function(){ flash("Could not read " + f.name + "."); };
+      rd.readAsArrayBuffer(f);
+    } else {
+      var rd2 = new FileReader();
+      rd2.onload = function(){
+        try { finish(stateFromAoa(parseCsvText(String(rd2.result || "")))); }
+        catch (e) { flash("Could not read " + f.name + "."); }
+      };
+      rd2.onerror = function(){ flash("Could not read " + f.name + "."); };
+      rd2.readAsText(f);
+    }
   };
 
   var clearArmed = false;
